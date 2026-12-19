@@ -1243,6 +1243,18 @@ button:focus-visible {
 .rename-row { display:flex; flex-wrap:wrap; gap:8px; }
 .rename-row .text-input { flex:1 1 160px; min-width:0; font-size:16px; }
 
+/* Legende contrastee de la roue */
+.wheel-legend { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:10px; }
+.wl-pill { display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border-radius:999px; font-weight:800; font-size:0.86rem; }
+.wl-solved { background:#1b7f4b; color:#ffffff; border:1.5px solid #0f5132; }
+.wl-active { background:#fff3d1; color:#92400e; border:2px solid #d98200; }
+.wl-todo { background:#e7e2d8; color:#475569; border:1.5px dashed #94a3b8; }
+.wl-dot { width:16px; height:16px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; flex:none; }
+.wl-dot-solved { background:#0f5132; }
+.wl-dot-active { background:#d98200; }
+.wl-dot-todo { background:#d8d3c8; border:1.5px dashed #64748b; }
+.wl-icon { width:11px; height:11px; }
+
 </style>
 </head>
 <body>
@@ -7369,14 +7381,7 @@ window.ForgeAudio = (function () {
   <script>
 /* La Forge des Racines - Roue de famille SVG interactive */
 window.ForgeWheel = (function () {
-  const SECTOR_COLORS = [
-    "#fef3c7", "#dbeafe", "#d1fae5", "#ede9fe",
-    "#fce7f3", "#ffedd5", "#cffafe", "#ecfccb", "#fee2e2"
-  ];
-  const SECTOR_STROKES = [
-    "#d97706", "#2563eb", "#059669", "#7c3aed",
-    "#db2777", "#ea580c", "#0891b2", "#65a30d", "#dc2626"
-  ];
+  const NEUTRAL_BG = ["#f4efe6", "#ebe5d9"];
 
   function polarToCartesian(cx, cy, r, angleDeg) {
     const rad = (angleDeg - 90) * Math.PI / 180;
@@ -7409,15 +7414,19 @@ window.ForgeWheel = (function () {
       .replace(/"/g, "&quot;");
   }
 
-  function renderWordTspans(item, accentColor) {
+  function renderWordTspans(item, accentColor, onDark) {
     const wordText = item.display || item.word;
+    const baseFill = onDark ? "#ffffff" : "#1e293b";
+    const rootFill = onDark ? "#ffe082" : accentColor;
+    const baseWeight = onDark ? "800" : "600";
+    const rootWeight = "900";
     if (item.parts && item.parts.length) {
       return item.parts.map(function (p) {
         const txt = escapeXml(p.display || p.text);
         if (p.type === "root") {
-          return '<tspan fill="' + accentColor + '" font-weight="800">' + txt + "</tspan>";
+          return '<tspan fill="' + rootFill + '" font-weight="' + rootWeight + '">' + txt + "</tspan>";
         }
-        return '<tspan fill="#1e293b" font-weight="600">' + txt + "</tspan>";
+        return '<tspan fill="' + baseFill + '" font-weight="' + baseWeight + '">' + txt + "</tspan>";
       }).join("");
     }
     if (item.highlight) {
@@ -7426,12 +7435,12 @@ window.ForgeWheel = (function () {
         const pre = escapeXml(wordText.slice(0, idx));
         const mid = escapeXml(wordText.slice(idx, idx + item.highlight.length));
         const post = escapeXml(wordText.slice(idx + item.highlight.length));
-        return '<tspan fill="#1e293b" font-weight="600">' + pre + "</tspan>" +
-          '<tspan fill="' + accentColor + '" font-weight="800">' + mid + "</tspan>" +
-          '<tspan fill="#1e293b" font-weight="600">' + post + "</tspan>";
+        return '<tspan fill="' + baseFill + '" font-weight="' + baseWeight + '">' + pre + "</tspan>" +
+          '<tspan fill="' + rootFill + '" font-weight="' + rootWeight + '">' + mid + "</tspan>" +
+          '<tspan fill="' + baseFill + '" font-weight="' + baseWeight + '">' + post + "</tspan>";
       }
     }
-    return '<tspan fill="#1e293b" font-weight="700">' + escapeXml(wordText) + "</tspan>";
+    return '<tspan fill="' + baseFill + '" font-weight="' + (onDark ? "800" : "700") + '">' + escapeXml(wordText) + "</tspan>";
   }
 
   /**
@@ -7452,51 +7461,97 @@ window.ForgeWheel = (function () {
     const rOuter = 216;
     const step = 360 / n;
     const rootColor = options.color || "#d97706";
+    const isCoop = options.mode === "coop";
+    const gradId = "wheelSolvedGrad_" + Math.random().toString(36).slice(2, 7);
+
+    let solvedCount = 0;
+    let remainingCount = 0;
+    let hasActive = false;
 
     let sectorsHtml = "";
     items.forEach(function (item, idx) {
       const startA = idx * step;
       const endA = (idx + 1) * step;
       const midA = startA + step / 2;
-      const bg = item.disabled
-        ? "#e2e8f0"
-        : item.active
-          ? "#fde68a"
-          : item.solved
-            ? "#dcfce7"
-            : SECTOR_COLORS[idx % SECTOR_COLORS.length];
-      const stroke = item.active
-        ? "#b45309"
-        : item.solved
-          ? "#15803d"
-          : SECTOR_STROKES[idx % SECTOR_STROKES.length];
-      const strokeW = item.active ? 3.5 : 2;
-      const path = sectorPath(cx, cy, rInner, rOuter, startA + 1.2, endA - 1.2);
+      const isSolved = !!item.solved;
+      const isActive = !!item.active && !isSolved;
+      if (isSolved) solvedCount++;
+      else remainingCount++;
+      if (isActive) hasActive = true;
 
-      const labelR = (rInner + rOuter) / 2 + 4;
+      let fill, stroke, strokeW, dash = "";
+      if (item.disabled) {
+        fill = "#e2e8f0";
+        stroke = "#94a3b8";
+        strokeW = 1.6;
+      } else if (isSolved) {
+        fill = "url(#" + gradId + ")";
+        stroke = "#0f5132";
+        strokeW = 2.8;
+      } else if (isActive) {
+        fill = "#fff3d1";
+        stroke = "#d98200";
+        strokeW = 4;
+      } else if (isCoop) {
+        fill = "#e7e2d8";
+        stroke = "#94a3b8";
+        strokeW = 2;
+        dash = ' stroke-dasharray="6 4"';
+      } else {
+        fill = NEUTRAL_BG[idx % NEUTRAL_BG.length];
+        stroke = "#b8ae9e";
+        strokeW = 2;
+      }
+
+      const path = sectorPath(cx, cy, rInner, rOuter, startA + 1.4, endA - 1.4);
+      const labelR = isSolved ? (rInner + rOuter) / 2 - 4 : (rInner + rOuter) / 2 + 2;
       const pos = polarToCartesian(cx, cy, labelR, midA);
       const wordText = item.display || item.word || "";
-      const fontSize = wordText.length > 12 ? 12.5 : wordText.length > 9 ? 14 : 15.5;
+      const fontSize = wordText.length > 12 ? 12.2 : wordText.length > 9 ? 13.8 : 15.2;
 
       let innerLabel = "";
-      if (options.mode === "coop" && !item.solved) {
-        innerLabel = '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + 4).toFixed(1) +
-          '" text-anchor="middle" font-size="13" font-weight="700" fill="#64748b">À forger</text>';
+      if (isCoop && !isSolved) {
+        if (isActive) {
+          innerLabel =
+            '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y - 3).toFixed(1) +
+            '" text-anchor="middle" font-size="14" font-weight="900" fill="#92400e">En cours</text>' +
+            '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + 14).toFixed(1) +
+            '" text-anchor="middle" font-size="11.5" font-weight="700" fill="#b45309">À forger</text>';
+        } else {
+          innerLabel =
+            '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y - 2).toFixed(1) +
+            '" text-anchor="middle" font-size="19" font-weight="900" fill="#64748b">?</text>' +
+            '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + 14).toFixed(1) +
+            '" text-anchor="middle" font-size="11" font-weight="700" fill="#64748b">À forger</text>';
+        }
       } else {
-        const tspans = renderWordTspans(item, rootColor);
-        innerLabel = '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + (item.owner ? -2 : 5)).toFixed(1) +
+        const tspans = renderWordTspans(item, rootColor, isSolved);
+        innerLabel = '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + (item.owner ? -3 : 5)).toFixed(1) +
           '" text-anchor="middle" font-size="' + fontSize + '" font-family="inherit">' + tspans + "</text>";
         if (item.owner) {
-          innerLabel += '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + 15).toFixed(1) +
-            '" text-anchor="middle" font-size="11" font-weight="700" fill="#15803d">' +
+          innerLabel += '<text x="' + pos.x.toFixed(1) + '" y="' + (pos.y + 14).toFixed(1) +
+            '" text-anchor="middle" font-size="11.5" font-weight="800" fill="' + (isSolved ? "#dcfce7" : "#15803d") + '">' +
             escapeXml(item.owner) + "</text>";
         }
       }
 
+      let checkBadge = "";
+      if (isSolved) {
+        const bp = polarToCartesian(cx, cy, rOuter - 20, midA);
+        checkBadge =
+          '<g class="wheel-check">' +
+          '<circle cx="' + bp.x.toFixed(1) + '" cy="' + bp.y.toFixed(1) + '" r="10.5" fill="#0f5132" stroke="#ffffff" stroke-width="2"></circle>' +
+          '<path d="M' + (bp.x - 4.5).toFixed(1) + " " + (bp.y + 0.3).toFixed(1) +
+          " l3 3.2 l6.2 -6.4" + '" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path>' +
+          "</g>";
+      }
+
       const opacity = item.disabled ? "0.42" : "1";
-      sectorsHtml += '<g class="wheel-sector" data-idx="' + idx + '" style="cursor:pointer;opacity:' + opacity + '">' +
-        '<path d="' + path + '" fill="' + bg + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"></path>' +
+      const stateClass = isSolved ? " sector-solved" : isActive ? " sector-active" : " sector-todo";
+      sectorsHtml += '<g class="wheel-sector' + stateClass + '" data-idx="' + idx + '" style="cursor:pointer;opacity:' + opacity + '">' +
+        '<path d="' + path + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"' + dash + "></path>" +
         innerLabel +
+        checkBadge +
         "</g>";
     });
 
@@ -7514,6 +7569,12 @@ window.ForgeWheel = (function () {
 
     const svg = '<svg class="forge-wheel-svg" viewBox="0 0 ' + size + " " + size + '" role="img" aria-label="Roue de la famille ' +
       escapeXml(options.rootLabel || "") + '">' +
+      "<defs>" +
+      '<linearGradient id="' + gradId + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
+      '<stop offset="0%" stop-color="#239457"></stop>' +
+      '<stop offset="100%" stop-color="#16683d"></stop>' +
+      "</linearGradient>" +
+      "</defs>" +
       '<circle cx="' + cx + '" cy="' + cy + '" r="' + (rOuter + 6) + '" fill="#1e293b" opacity="0.12"></circle>' +
       sectorsHtml +
       '<circle cx="' + cx + '" cy="' + cy + '" r="' + rInner + '" fill="' + rootColor + '" stroke="#ffffff" stroke-width="5"></circle>' +
@@ -7521,7 +7582,18 @@ window.ForgeWheel = (function () {
       centerText +
       "</svg>";
 
-    container.innerHTML = svg;
+    let legendHtml = "";
+    if (isCoop || options.showLegend) {
+      const checkSvg = '<svg class="wl-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.3l3 3.1 6.6-6.8" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      legendHtml =
+        '<div class="wheel-legend" aria-label="Légende de la roue">' +
+        '<span class="wl-pill wl-solved"><span class="wl-dot wl-dot-solved">' + checkSvg + "</span>Forgé (" + solvedCount + ")</span>" +
+        (hasActive ? '<span class="wl-pill wl-active"><span class="wl-dot wl-dot-active"></span>En cours</span>' : "") +
+        '<span class="wl-pill wl-todo"><span class="wl-dot wl-dot-todo"></span>À forger (' + remainingCount + ")</span>" +
+        "</div>";
+    }
+
+    container.innerHTML = svg + legendHtml;
 
     if (options.onSelect) {
       container.querySelectorAll(".wheel-sector").forEach(function (el) {
@@ -7818,6 +7890,7 @@ window.ForgeMP = (function () {
       pace: options.pace || "turn",
       turnIdx: 0,
       phase: "lobby",
+      gameId: 0,
       players: [{ id: myId, name: myName, score: 0, online: true }],
       coop: null,
       duel: null
@@ -7860,14 +7933,16 @@ window.ForgeMP = (function () {
     return filtered.length ? filtered : all;
   }
 
-  function startGame() {
+  function startGame(forcedFamilyId) {
     if (!isHost || !state) return;
     const pool = pickFamilies(state.levelId);
+    const forcedFam = forcedFamilyId ? (window.FORGE_FAMILIES || []).find(function (f) { return f.id === forcedFamilyId; }) : null;
     state.players.forEach(function (p) { p.score = 0; });
     state.turnIdx = 0;
+    state.gameId = (state.gameId || 0) + 1;
 
     if (state.mode === "coop") {
-      const fam = pool[Math.floor(Math.random() * pool.length)];
+      const fam = forcedFam || pool[Math.floor(Math.random() * pool.length)];
       const targetIndices = [];
       fam.words.forEach(function (w, i) {
         if (w.forge) targetIndices.push(i);
@@ -7881,7 +7956,7 @@ window.ForgeMP = (function () {
       state.phase = "playing";
       broadcastState();
     } else {
-      const fam = pool[Math.floor(Math.random() * pool.length)];
+      const fam = forcedFam || pool[Math.floor(Math.random() * pool.length)];
       const forgeWords = fam.words
         .map(function (w, idx) { return { w: w, idx: idx }; })
         .filter(function (x) { return x.w.forge; });
@@ -8062,11 +8137,18 @@ window.ForgeMP = (function () {
   // Place une pierre : priorite au morpheme exact attendu a cette position (para devant, vent derriere)
   function smartSlot(parts, slots, st, preferred) {
     const raw = normWord(st.rawText || st.text);
+    const exactTyped = [];
     const exact = [];
-    parts.forEach(function (p, i) { if (!slots[i] && (normWord(p.text) === raw || normWord(partLabel(p)) === normWord(st.text))) exact.push(i); });
+    parts.forEach(function (p, i) {
+      if (!slots[i] && (normWord(p.text) === raw || normWord(partLabel(p)) === normWord(st.text))) {
+        if (p.type === st.type) exactTyped.push(i);
+        exact.push(i);
+      }
+    });
+    const best = exactTyped.length ? exactTyped : exact;
     const hasPref = typeof preferred === "number" && preferred >= 0;
-    if (hasPref && exact.indexOf(preferred) >= 0) return preferred;
-    if (exact.length) return exact[0];
+    if (hasPref && best.indexOf(preferred) >= 0) return preferred;
+    if (best.length) return best[0];
     if (hasPref && !slots[preferred]) return preferred;
     let i = parts.findIndex(function (p, k) { return !slots[k] && p.type === st.type; });
     if (i >= 0) return i;
@@ -8167,6 +8249,7 @@ window.ForgeMP = (function () {
   let forgeWordIdx = 0;
   let anvilSlots = [];
   let forgeTray = [];
+  let soloTrayKey = "";
   let forgeFeedback = null;
   let forgeJustSolved = false;
 
@@ -8192,6 +8275,7 @@ window.ForgeMP = (function () {
   let mpCoopTargetIdx = null;
   let mpAnvilSlots = [];
   let mpTray = [];
+  let mpTrayKey = "";
   let mpFeedback = null;
   let mpDuelAnsweredRound = -1;
 
@@ -8448,27 +8532,45 @@ window.ForgeMP = (function () {
     return fam.words.filter(function (w) { return w.forge; });
   }
 
+  function trayHasAllParts(tray, targetWord) {
+    if (!targetWord || !targetWord.parts || !Array.isArray(tray)) return false;
+    return targetWord.parts.every(function (p, idx) {
+      const wantId = "real_" + idx;
+      const wantRaw = normWord(p.text);
+      return tray.some(function (s) {
+        return s && s.id === wantId && normWord(s.rawText || s.text) === wantRaw && s.type === p.type;
+      });
+    });
+  }
+
   function buildTrayForWord(fam, targetWord) {
     const stones = targetWord.parts.map(function (p, idx) {
       return { id: "real_" + idx, text: partLabel(p), rawText: p.text, type: p.type, meaning: p.meaning };
     });
-    // Add distractors without duplicating exact same text+type
     const extras = [];
     (fam.distractors || []).forEach(function (d, idx) {
-      const dup = stones.some(function (s) { return s.text === partLabel(d) && s.type === d.type; });
-      if (!dup) extras.push({ id: "dist_" + idx, text: partLabel(d), rawText: d.text, type: d.type, meaning: d.meaning });
+      const dNorm = normWord(d.text);
+      const dupReal = stones.some(function (s) { return normWord(s.rawText || s.text) === dNorm; });
+      const dupExtra = extras.some(function (s) { return s.text === partLabel(d) && s.type === d.type; });
+      if (!dupReal && !dupExtra) extras.push({ id: "dist_" + idx, text: partLabel(d), rawText: d.text, type: d.type, meaning: d.meaning });
     });
-    // Also add 2 morphemes from other words of same family for authentic choice
     fam.words.forEach(function (w, wi) {
       if (w === targetWord) return;
       w.parts.forEach(function (p, pi) {
         if (extras.length >= 6) return;
-        const dup = stones.concat(extras).some(function (s) { return s.text === partLabel(p) && s.type === p.type; });
-        if (!dup) extras.push({ id: "sib_" + wi + "_" + pi, text: partLabel(p), rawText: p.text, type: p.type, meaning: p.meaning });
+        const pNorm = normWord(p.text);
+        const dupReal = stones.some(function (s) { return normWord(s.rawText || s.text) === pNorm; });
+        const dupExtra = extras.some(function (s) { return s.text === partLabel(p) && s.type === p.type; });
+        if (!dupReal && !dupExtra) extras.push({ id: "sib_" + wi + "_" + pi, text: partLabel(p), rawText: p.text, type: p.type, meaning: p.meaning });
       });
     });
-    const all = stones.concat(extras.slice(0, 5));
-    // Deterministic shuffle so layout is varied but stable
+    const all = stones.concat(extras.slice(0, 4));
+    targetWord.parts.forEach(function (p, idx) {
+      const wantId = "real_" + idx;
+      if (!all.some(function (s) { return s.id === wantId; })) {
+        all.push({ id: wantId, text: partLabel(p), rawText: p.text, type: p.type, meaning: p.meaning });
+      }
+    });
     for (let i = all.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       const tmp = all[i];
@@ -8478,14 +8580,33 @@ window.ForgeMP = (function () {
     return all;
   }
 
+  function ensureSoloWordState(fam, w, idx) {
+    const key = fam.id + "|" + idx + "|" + wordLabel(w);
+    if (soloTrayKey !== key || !trayHasAllParts(forgeTray, w) || anvilSlots.length !== w.parts.length) {
+      soloTrayKey = key;
+      anvilSlots = w.parts.map(function () { return null; });
+      forgeTray = buildTrayForWord(fam, w);
+      forgeFeedback = null;
+      forgeJustSolved = false;
+    }
+  }
+
+  function ensureMPWordState(key, fam, w) {
+    if (!w) return;
+    if (mpTrayKey !== key || !trayHasAllParts(mpTray, w) || mpAnvilSlots.length !== w.parts.length) {
+      mpTrayKey = key;
+      mpAnvilSlots = w.parts.map(function () { return null; });
+      mpTray = buildTrayForWord(fam, w);
+      mpFeedback = null;
+    }
+  }
+
   function setupForgeWord(fam) {
     const list = getForgeWords(fam);
     if (forgeWordIdx >= list.length) forgeWordIdx = 0;
     const w = list[forgeWordIdx];
-    anvilSlots = w.parts.map(function () { return null; });
-    forgeTray = buildTrayForWord(fam, w);
-    forgeFeedback = null;
-    forgeJustSolved = false;
+    soloTrayKey = "";
+    ensureSoloWordState(fam, w, forgeWordIdx);
   }
 
   function setupHunt(fam) {
@@ -8693,6 +8814,7 @@ window.ForgeMP = (function () {
     const prog = getFamProgress(fam.id);
     const list = getForgeWords(fam);
     const target = list[forgeWordIdx];
+    ensureSoloWordState(fam, target, forgeWordIdx);
     const targetLabel = wordLabel(target);
 
     const slotsHtml = target.parts.map(function (p, i) {
@@ -8728,7 +8850,7 @@ window.ForgeMP = (function () {
       '<div class="forge-clue-band">' +
       '<div>' +
       '<div class="forge-clue-label">Défi de forge (' + (forgeWordIdx + 1) + "/" + list.length + ") · " + prog.forgedWords.length + " forgés</div>" +
-      '<div class="forge-clue-text">' + esc(target.clue) + "</div>" +
+      '<div class="forge-clue-text">' + esc(target.clue || target.def) + "</div>" +
       "</div>" +
       '<button type="button" class="btn btn-papa" id="btnPapaForge">Dis-le à papa</button>' +
       "</div>" +
@@ -9161,15 +9283,19 @@ window.ForgeMP = (function () {
       window.__forgeTurnKey = turnKey;
       mpRoomState = st;
       if (window.__forgeLastPhase !== st.phase) { window.__forgeLastPhase = st.phase; window.scrollTo(0, 0); }
+      if (st.phase !== "playing") {
+        mpCoopTargetIdx = null;
+        mpTrayKey = "";
+        mpAnvilSlots = [];
+        mpTray = [];
+        window.__forgeCoopKey = null;
+        window.__forgeDuelKey = null;
+      }
       if (st.phase === "playing" && st.mode === "coop") {
         pickNextCoopTarget();
       }
       if (st.phase === "playing" && st.mode === "duel") {
-        var duelKey = st.roomCode + "|" + st.duel.familyId + "|" + st.duel.roundIdx + "|" + JSON.stringify(st.duel.rounds[st.duel.roundIdx]);
-        if (prevPhase !== "playing" || prevRound !== st.duel.roundIdx || window.__forgeDuelKey !== duelKey) {
-          window.__forgeDuelKey = duelKey;
-          setupDuelRoundUI();
-        }
+        setupDuelRoundUI();
       }
       var ae = document.activeElement;
       if (ae && ae.id === "renameInput" && st.phase === "lobby") { window.__forgeRenderPending = true; return; }
@@ -9189,31 +9315,36 @@ window.ForgeMP = (function () {
     });
     if (!remaining.length) {
       mpCoopTargetIdx = null;
+      mpTrayKey = "";
       return;
     }
-    var coopKey = mpRoomState.roomCode + "|" + mpRoomState.coop.familyId + "|" + JSON.stringify(mpRoomState.coop.targetIndices);
-    if (window.__forgeCoopKey !== coopKey) { window.__forgeCoopKey = coopKey; mpCoopTargetIdx = null; }
-    if (mpCoopTargetIdx == null || mpRoomState.coop.forged[mpCoopTargetIdx]) {
-      // Pick an unforged word deterministically varied by player id
-      const myPos = Math.max(0, mpRoomState.players.findIndex(function (pl) { return pl.id === window.ForgeMP.getMyId(); }));
-      const pick = remaining[myPos % remaining.length];
-      mpCoopTargetIdx = pick;
-      const w = fam.words[pick];
-      mpAnvilSlots = w.parts.map(function () { return null; });
-      mpTray = buildTrayForWord(fam, w);
-      mpFeedback = null;
+    var coopKey = mpRoomState.roomCode + "|" + (mpRoomState.gameId || 0) + "|coop|" + mpRoomState.coop.familyId;
+    if (window.__forgeCoopKey !== coopKey) {
+      window.__forgeCoopKey = coopKey;
+      mpCoopTargetIdx = null;
+      mpTrayKey = "";
     }
+    if (mpCoopTargetIdx == null || mpRoomState.coop.forged[mpCoopTargetIdx] || mpRoomState.coop.targetIndices.indexOf(mpCoopTargetIdx) < 0) {
+      const myPos = Math.max(0, mpRoomState.players.findIndex(function (pl) { return pl.id === window.ForgeMP.getMyId(); }));
+      mpCoopTargetIdx = remaining[myPos % remaining.length];
+    }
+    const w = fam.words[mpCoopTargetIdx];
+    ensureMPWordState(coopKey + "|" + mpCoopTargetIdx, fam, w);
   }
 
   function setupDuelRoundUI() {
     if (!mpRoomState || !mpRoomState.duel) return;
     const round = mpRoomState.duel.rounds[mpRoomState.duel.roundIdx];
     const fam = getFamily(round.familyId);
-    mpFeedback = null;
+    const duelKey = mpRoomState.roomCode + "|" + (mpRoomState.gameId || 0) + "|duel|" + round.familyId + "|" + mpRoomState.duel.roundIdx + "|" + (round.kind === "forge" ? round.wordIndex : "hunt_" + round.ffIndex);
     if (round.kind === "forge") {
       const w = fam.words[round.wordIndex];
-      mpAnvilSlots = w.parts.map(function () { return null; });
-      mpTray = buildTrayForWord(fam, w);
+      ensureMPWordState(duelKey, fam, w);
+    } else if (mpTrayKey !== duelKey) {
+      mpTrayKey = duelKey;
+      mpAnvilSlots = [];
+      mpTray = [];
+      mpFeedback = null;
     }
   }
 
@@ -9574,7 +9705,12 @@ window.ForgeMP = (function () {
     const fam = getFamily(st.coop.familyId);
     const total = st.coop.targetIndices.length;
     const forgedCount = Object.keys(st.coop.forged).length;
+    pickNextCoopTarget();
     const target = mpCoopTargetIdx != null ? fam.words[mpCoopTargetIdx] : null;
+    if (target) {
+      const coopWordKey = st.roomCode + "|" + (st.gameId || 0) + "|coop|" + st.coop.familyId + "|" + mpCoopTargetIdx;
+      ensureMPWordState(coopWordKey, fam, target);
+    }
 
     const wheelItems = st.coop.targetIndices.map(function (wIdx) {
       const w = fam.words[wIdx];
@@ -9583,6 +9719,7 @@ window.ForgeMP = (function () {
         word: wordLabel(w),
         parts: w.parts,
         solved: !!owner,
+        active: !owner && wIdx === mpCoopTargetIdx,
         owner: owner || ""
       };
     });
@@ -9611,7 +9748,7 @@ window.ForgeMP = (function () {
 
       anvilHtml =
         '<div class="forge-clue-band" style="border-radius:12px">' +
-        '<div><div class="forge-clue-label">Ton mot à forger pour l\'équipe</div><div class="forge-clue-text">' + esc(target.clue) + "</div></div>" +
+        '<div><div class="forge-clue-label">Ton mot à forger pour l\'équipe</div><div class="forge-clue-text">' + esc(target.clue || target.def) + "</div></div>" +
         "</div>" +
         '<div class="anvil-area" style="margin-bottom:0">' +
         '<div class="anvil-slots">' + slotsHtml + "</div>" +
@@ -9740,6 +9877,8 @@ window.ForgeMP = (function () {
       bodyHtml = waitHtml(st);
     } else if (round.kind === "forge") {
       const target = fam.words[round.wordIndex];
+      const duelKey = st.roomCode + "|" + (st.gameId || 0) + "|duel|" + round.familyId + "|" + duel.roundIdx + "|" + round.wordIndex;
+      ensureMPWordState(duelKey, fam, target);
       const slotsHtml = target.parts.map(function (p, i) {
         const placed = mpAnvilSlots[i];
         return '<div class="anvil-slot' + (placed ? " filled" : "") + '" data-duelslot="' + i + '">' +
@@ -9760,7 +9899,7 @@ window.ForgeMP = (function () {
 
       bodyHtml =
         '<div class="forge-clue-band" style="border-radius:12px">' +
-        '<div><div class="forge-clue-label">Duel Forger · Manche ' + (duel.roundIdx + 1) + "/" + duel.rounds.length + '</div><div class="forge-clue-text">' + esc(target.clue) + "</div></div>" +
+        '<div><div class="forge-clue-label">Duel Forger · Manche ' + (duel.roundIdx + 1) + "/" + duel.rounds.length + '</div><div class="forge-clue-text">' + esc(target.clue || target.def) + "</div></div>" +
         "</div>" +
         '<div class="anvil-area">' +
         '<div class="anvil-slots">' + slotsHtml + "</div>" +
@@ -9909,7 +10048,7 @@ window.ForgeMP = (function () {
     } catch (e) {}
   })();
 
-  window.__forgeTest = { smartSlot: smartSlot, autoOrderSlots: autoOrderSlots, builtMatches: builtMatches, buildTrayForWord: buildTrayForWord };
+  window.__forgeTest = { smartSlot: smartSlot, autoOrderSlots: autoOrderSlots, builtMatches: builtMatches, buildTrayForWord: buildTrayForWord, trayHasAllParts: trayHasAllParts };
   render();
 })();
 
