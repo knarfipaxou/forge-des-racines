@@ -1224,6 +1224,25 @@ button:focus-visible {
 .wait-box { padding:18px; border-radius:var(--radius-sm); background:#e2e8f0; border:2px dashed #64748b; color:#1e293b; font-weight:900; font-size:1.1rem; text-align:center; }
 @media (max-width: 600px) { .turn-title { font-size:1.2rem; } }
 
+/* Barre des joueurs connectes */
+.players-bar { background:#fffbeb; border:2px solid #f59e0b; border-radius:16px; padding:10px 12px; margin:0 0 14px; display:flex; flex-direction:column; gap:8px; }
+.pb-title { font-weight:900; color:#78350f; font-size:1rem; overflow-wrap:anywhere; }
+.pb-list { display:flex; flex-wrap:wrap; gap:8px; }
+.pb-chip { display:inline-flex; align-items:center; gap:6px; background:#ffffff; border:2px solid #cbd5e1; border-radius:999px; padding:6px 12px; font-weight:800; color:#1e293b; font-size:0.95rem; max-width:100%; }
+.pb-chip.pb-me { border-color:#2563eb; }
+.pb-chip.pb-turn { background:#dcfce7; border-color:#16a34a; box-shadow:0 0 0 3px #fde68a; }
+.pb-dot { width:10px; height:10px; border-radius:50%; background:#16a34a; flex:none; }
+.pb-dot.pb-off { background:#94a3b8; }
+.pb-host { width:18px; height:18px; flex:none; }
+.pb-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:9em; }
+.pb-me-tag { background:#2563eb; color:#ffffff; border-radius:999px; padding:1px 8px; font-size:0.78rem; }
+.pb-score { color:#475569; font-size:0.85rem; }
+.name-input { font-size:18px; padding:12px 14px; }
+.name-hint { color:var(--ink-soft); font-size:0.92rem; text-align:center; }
+.arrival-card { display:flex; flex-direction:column; gap:12px; }
+.rename-row { display:flex; flex-wrap:wrap; gap:8px; }
+.rename-row .text-input { flex:1 1 160px; min-width:0; font-size:16px; }
+
 </style>
 </head>
 <body>
@@ -7548,6 +7567,31 @@ window.ForgeMP = (function () {
   let roomCode = "";
   let isHost = false;
   let state = null;
+  let heartbeat = null;
+  let lastJoinResend = 0;
+
+  function uniqueName(name, id) {
+    const base = String(name || "Invité").trim().slice(0, 16) || "Invité";
+    const taken = function (n) {
+      return state.players.some(function (x) { return x.id !== id && String(x.name).toLowerCase() === n.toLowerCase(); });
+    };
+    if (!taken(base)) return base;
+    let k = 2;
+    while (taken(base + " #" + k)) k++;
+    return base + " #" + k;
+  }
+
+  function startHeartbeat() {
+    if (heartbeat) clearInterval(heartbeat);
+    heartbeat = setInterval(function () {
+      if (!client || !client.connected) return;
+      if (isHost) {
+        broadcastState();
+      } else {
+        send(state ? "ping" : "sync_req", { playerId: myId, name: myName });
+      }
+    }, 2000);
+  }
   let callbacks = {
     onStatus: function () {},
     onState: function () {},
@@ -7567,6 +7611,7 @@ window.ForgeMP = (function () {
   }
 
   function disconnect() {
+    if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
     if (connectTimer) {
       clearTimeout(connectTimer);
       connectTimer = null;
@@ -7659,6 +7704,13 @@ window.ForgeMP = (function () {
     if (msg.type === "state") {
       if (!isHost) {
         state = msg.payload;
+        const me = (state.players || []).find(function (x) { return x.id === myId; });
+        if (me) {
+          myName = me.name;
+        } else if (state.phase === "lobby" && Date.now() - lastJoinResend > 1500) {
+          lastJoinResend = Date.now();
+          send("join", { playerId: myId, name: myName });
+        }
         callbacks.onState(state);
       }
       return;
@@ -7666,15 +7718,32 @@ window.ForgeMP = (function () {
 
     if (!isHost || !state) return;
 
-    if (msg.type === "join" || msg.type === "sync_req") {
+    if (msg.senderId) {
+      const seen = state.players.find(function (x) { return x.id === msg.senderId; });
+      if (seen) seen.lastSeen = Date.now();
+    }
+
+    if (msg.type === "ping") {
+      return;
+    }
+
+    if (msg.type === "rename") {
+      const p = msg.payload || {};
+      const pl = state.players.find(function (x) { return x.id === p.playerId; });
+      if (pl && p.name) { pl.name = uniqueName(p.name, pl.id); broadcastState(); }
+      return;
+    }
+
+    if (msg.type === "join" || msg.type === "hello" || msg.type === "sync_req") {
       const p = msg.payload || {};
       if (p.playerId && p.name) {
         const exists = state.players.find(function (x) { return x.id === p.playerId; });
         if (!exists && state.players.length < 4) {
-          state.players.push({ id: p.playerId, name: p.name, score: 0 });
-          callbacks.onToast(p.name + " a rejoint la forge.");
-        } else if (exists) {
-          exists.name = p.name;
+          const nm = uniqueName(p.name, p.playerId);
+          state.players.push({ id: p.playerId, name: nm, score: 0, lastSeen: Date.now() });
+          callbacks.onToast(nm + " a rejoint la forge.");
+        } else if (exists && msg.type !== "sync_req") {
+          exists.name = uniqueName(p.name, exists.id);
         }
       }
       broadcastState();
@@ -7727,6 +7796,10 @@ window.ForgeMP = (function () {
 
   function broadcastState() {
     if (!isHost || !state) return;
+    const now = Date.now();
+    state.players.forEach(function (x) {
+      x.online = x.id === myId || !x.lastSeen || now - x.lastSeen < 9000;
+    });
     send("state", state);
     callbacks.onState(state);
   }
@@ -7745,12 +7818,13 @@ window.ForgeMP = (function () {
       pace: options.pace || "turn",
       turnIdx: 0,
       phase: "lobby",
-      players: [{ id: myId, name: myName, score: 0 }],
+      players: [{ id: myId, name: myName, score: 0, online: true }],
       coop: null,
       duel: null
     };
     connectBroker(roomCode, function () {
       broadcastState();
+      startHeartbeat();
     });
     return roomCode;
   }
@@ -7763,11 +7837,12 @@ window.ForgeMP = (function () {
     isHost = false;
     connectBroker(roomCode, function () {
       send("join", { playerId: myId, name: myName });
-      setTimeout(function () {
-        if (!state && client && client.connected) {
-          send("sync_req", { playerId: myId, name: myName });
-        }
-      }, 900);
+      [300, 800].forEach(function (d) {
+        setTimeout(function () {
+          if (!state && client && client.connected) send("sync_req", { playerId: myId, name: myName });
+        }, d);
+      });
+      startHeartbeat();
     });
   }
 
@@ -7896,6 +7971,19 @@ window.ForgeMP = (function () {
     broadcastState();
   }
 
+  function rename(name) {
+    const n = String(name || "").trim().slice(0, 16);
+    if (!n) return;
+    if (isHost && state) {
+      const me = state.players.find(function (x) { return x.id === myId; });
+      if (me) { me.name = uniqueName(n, myId); myName = me.name; }
+      broadcastState();
+    } else {
+      myName = n;
+      send("rename", { playerId: myId, name: n });
+    }
+  }
+
   function setCallbacks(cbs) {
     callbacks = Object.assign(callbacks, cbs || {});
   }
@@ -7911,6 +7999,7 @@ window.ForgeMP = (function () {
     nextDuelRound,
     backToLobby,
     setPace,
+    rename,
     disconnect,
     getMyId: function () { return myId; },
     getMyName: function () { return myName; },
@@ -7925,7 +8014,10 @@ window.ForgeMP = (function () {
 (function () {
   const SAVE_KEY = "forgeDesRacines_v1";
   const KEYPAD_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".split("");
-  const QUICK_NAMES = ["Lucas", "Papa", "Maman", "Alexia", "Invite"];
+  const QUICK_NAMES = ["Lucas", "Papa", "Maman", "Alexia", "Invité"];
+  const JOIN_NAMES = ["Papa", "Maman", "Lucas", "Alexia", "Invité"];
+  const MP_NAME_KEY = "forgeDesRacines_mpName";
+  let mpArrival = false;
 
   const appRoot = document.getElementById("appRoot");
   const btnSortir = document.getElementById("btnSortir");
@@ -7961,6 +8053,51 @@ window.ForgeMP = (function () {
 
   function partLabel(p) {
     return p.display || p.text;
+  }
+
+  function normWord(x) {
+    return String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z]/g, "");
+  }
+
+  // Place une pierre : priorite au morpheme exact attendu a cette position (para devant, vent derriere)
+  function smartSlot(parts, slots, st, preferred) {
+    const raw = normWord(st.rawText || st.text);
+    const exact = [];
+    parts.forEach(function (p, i) { if (!slots[i] && (normWord(p.text) === raw || normWord(partLabel(p)) === normWord(st.text))) exact.push(i); });
+    const hasPref = typeof preferred === "number" && preferred >= 0;
+    if (hasPref && exact.indexOf(preferred) >= 0) return preferred;
+    if (exact.length) return exact[0];
+    if (hasPref && !slots[preferred]) return preferred;
+    let i = parts.findIndex(function (p, k) { return !slots[k] && p.type === st.type; });
+    if (i >= 0) return i;
+    i = slots.findIndex(function (x) { return !x; });
+    if (i >= 0) return i;
+    return hasPref ? preferred : -1;
+  }
+
+  // Remet toujours les pierres dans l'ordre du mot (quel que soit l'ordre des touches)
+  function autoOrderSlots(parts, slots) {
+    const out = parts.map(function () { return null; });
+    const rest = [];
+    slots.forEach(function (st, idx) { if (st) rest.push({ st: st, idx: idx }); });
+    const left = [];
+    rest.forEach(function (r) {
+      const raw = normWord(r.st.rawText || r.st.text);
+      const pos = parts.findIndex(function (p, i) { return !out[i] && normWord(p.text) === raw; });
+      if (pos >= 0) out[pos] = r.st; else left.push(r);
+    });
+    left.forEach(function (r) {
+      let pos = !out[r.idx] ? r.idx : out.findIndex(function (x) { return !x; });
+      if (pos >= 0) out[pos] = r.st;
+    });
+    return out;
+  }
+
+  function builtMatches(slots, target) {
+    const raw = normWord(slots.map(function (x) { return x.rawText || x.text; }).join(""));
+    const shown = normWord(slots.map(function (x) { return x.text; }).join(""));
+    const goal = [normWord(target.word), normWord(wordLabel(target)), normWord(target.parts.map(function (p) { return p.text; }).join(""))];
+    return goal.indexOf(raw) >= 0 || goal.indexOf(shown) >= 0;
   }
 
   function typeLabel(t) {
@@ -8048,7 +8185,7 @@ window.ForgeMP = (function () {
   let mpScreen = "menu"; // "menu" | "room"
   let mpMode = "coop";
   let mpLevelId = "1";
-  let mpName = "Lucas";
+  let mpName = (function () { try { return localStorage.getItem("forgeDesRacines_mpName") || ""; } catch (e) { return ""; } })();
   let mpJoinCode = "";
   let mpStatus = { kind: "idle", text: "" };
   let mpRoomState = null;
@@ -8078,6 +8215,7 @@ window.ForgeMP = (function () {
     if (view === "mp") {
       window.ForgeMP.disconnect();
       mpRoomState = null;
+      mpCoopTargetIdx = null;
       mpScreen = "menu";
     }
     window.ForgeAudio.tap();
@@ -8619,16 +8757,10 @@ window.ForgeMP = (function () {
       if (!st) return;
       // Remove if already placed
       anvilSlots = anvilSlots.map(function (s) { return s && s.id === stoneId ? null : s; });
-      let slotIdx = typeof preferredSlot === "number" ? preferredSlot : -1;
-      if (slotIdx < 0) {
-        // Prefer first empty slot matching type
-        slotIdx = target.parts.findIndex(function (p, i) { return !anvilSlots[i] && p.type === st.type; });
-        if (slotIdx < 0) {
-          slotIdx = anvilSlots.findIndex(function (s) { return !s; });
-        }
-      }
+      const slotIdx = smartSlot(target.parts, anvilSlots, st, preferredSlot);
       if (slotIdx >= 0) {
         anvilSlots[slotIdx] = st;
+        anvilSlots = autoOrderSlots(target.parts, anvilSlots);
         window.ForgeAudio.stonePlace();
         forgeFeedback = null;
         renderForger(stage, fam);
@@ -8683,8 +8815,9 @@ window.ForgeMP = (function () {
         renderForger(stage, fam);
         return;
       }
+      anvilSlots = autoOrderSlots(target.parts, anvilSlots);
       const built = anvilSlots.map(function (s) { return s.text; }).join("");
-      if (built.toLowerCase() === targetLabel.toLowerCase()) {
+      if (builtMatches(anvilSlots, target)) {
         window.__forgeCombo = (window.__forgeCombo || 0) + 1;
         window.ForgeAudio.anvilForge(window.__forgeCombo);
         forgeJustSolved = true;
@@ -9013,6 +9146,9 @@ window.ForgeMP = (function () {
       if (view === "mp") renderMP();
     },
     onState: function (st) {
+      const sig = JSON.stringify(st, function (k, v) { return k === "lastSeen" ? undefined : v; });
+      if (sig === window.__forgeLastSig) return;
+      window.__forgeLastSig = sig;
       const prevPhase = mpRoomState ? mpRoomState.phase : null;
       const prevRound = mpRoomState && mpRoomState.duel ? mpRoomState.duel.roundIdx : -1;
       var meNow = st.players && st.players[st.turnIdx || 0] && st.players[st.turnIdx || 0].id === window.ForgeMP.getMyId();
@@ -9029,10 +9165,14 @@ window.ForgeMP = (function () {
         pickNextCoopTarget();
       }
       if (st.phase === "playing" && st.mode === "duel") {
-        if (prevPhase !== "playing" || prevRound !== st.duel.roundIdx) {
+        var duelKey = st.roomCode + "|" + st.duel.familyId + "|" + st.duel.roundIdx + "|" + JSON.stringify(st.duel.rounds[st.duel.roundIdx]);
+        if (prevPhase !== "playing" || prevRound !== st.duel.roundIdx || window.__forgeDuelKey !== duelKey) {
+          window.__forgeDuelKey = duelKey;
           setupDuelRoundUI();
         }
       }
+      var ae = document.activeElement;
+      if (ae && ae.id === "renameInput" && st.phase === "lobby") { window.__forgeRenderPending = true; return; }
       if (view === "mp") renderMP();
     },
     onToast: function (msg) {
@@ -9051,6 +9191,8 @@ window.ForgeMP = (function () {
       mpCoopTargetIdx = null;
       return;
     }
+    var coopKey = mpRoomState.roomCode + "|" + mpRoomState.coop.familyId + "|" + JSON.stringify(mpRoomState.coop.targetIndices);
+    if (window.__forgeCoopKey !== coopKey) { window.__forgeCoopKey = coopKey; mpCoopTargetIdx = null; }
     if (mpCoopTargetIdx == null || mpRoomState.coop.forged[mpCoopTargetIdx]) {
       // Pick an unforged word deterministically varied by player id
       const myPos = Math.max(0, mpRoomState.players.findIndex(function (pl) { return pl.id === window.ForgeMP.getMyId(); }));
@@ -9083,11 +9225,94 @@ window.ForgeMP = (function () {
     }
   }
 
-  function renderMPMenu() {
-    const levels = window.FORGE_LEVELS || [];
-    const nameChips = QUICK_NAMES.map(function (n) {
-      return '<button type="button" class="choice-chip' + (mpName === n ? " active" : "") + '" data-mpname="' + n + '">' + n + "</button>";
+  function saveMpName(n) {
+    try { localStorage.setItem(MP_NAME_KEY, n); } catch (e) {}
+  }
+
+  function nameFieldHtml(list, label) {
+    return '<label for="mpNameInput" style="font-weight:900;font-size:1.05rem">' + label + "</label>" +
+      '<input type="text" class="text-input name-input" id="mpNameInput" maxlength="16" autocomplete="off" autocapitalize="words" value="' + esc(mpName) + '" placeholder="Ton prénom">' +
+      '<div class="chip-row" id="nameChips">' + list.map(function (n) {
+        return '<button type="button" class="choice-chip' + (mpName === n ? " active" : "") + '" data-mpname="' + esc(n) + '">' + esc(n) + "</button>";
+      }).join("") + "</div>";
+  }
+
+  function wireNameField(onChange) {
+    const input = document.getElementById("mpNameInput");
+    function sync() {
+      appRoot.querySelectorAll("[data-mpname]").forEach(function (b) {
+        b.classList.toggle("active", b.getAttribute("data-mpname") === mpName);
+      });
+      if (onChange) onChange();
+    }
+    input.addEventListener("input", function () { mpName = input.value.trim(); sync(); });
+    appRoot.querySelectorAll("[data-mpname]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        window.ForgeAudio.tap();
+        mpName = b.getAttribute("data-mpname");
+        input.value = mpName;
+        sync();
+      });
+    });
+    sync();
+    return input;
+  }
+
+  function renderArrival() {
+    appRoot.innerHTML =
+      '<div class="mp-card arrival-card" id="arrivalCard" style="max-width:520px;margin:0 auto">' +
+      '<h2 style="margin:0;font-size:1.4rem">Rejoindre la partie</h2>' +
+      '<div style="font-weight:800;color:var(--ink-soft)">Code de la partie</div>' +
+      '<div class="room-code-big" id="arrivalCode">' + esc(mpJoinCode) + "</div>" +
+      nameFieldHtml(JOIN_NAMES, "Ton prénom") +
+      '<button type="button" class="btn btn-primary" id="btnArrivalJoin">Rejoindre la partie</button>' +
+      '<div class="name-hint" id="nameHint">Écris ton prénom ou touche un bouton.</div>' +
+      '<button type="button" class="btn btn-outline" id="btnArrivalOther">Créer ma propre partie</button>' +
+      "</div>";
+    const btn = document.getElementById("btnArrivalJoin");
+    const input = wireNameField(function () { btn.disabled = !mpName; });
+    btn.addEventListener("click", function () {
+      mpName = input.value.trim();
+      if (!mpName) { input.focus(); return; }
+      saveMpName(mpName);
+      window.ForgeAudio.wheelSpin();
+      mpArrival = false;
+      mpScreen = "room";
+      mpRoomState = null;
+      mpCoopTargetIdx = null;
+      window.__forgeLastSig = null;
+      window.ForgeMP.joinRoom({ name: mpName, code: mpJoinCode });
+      renderMPRoom();
+    });
+    document.getElementById("btnArrivalOther").addEventListener("click", function () {
+      window.ForgeAudio.tap();
+      mpArrival = false;
+      renderMPMenu();
+    });
+  }
+
+  function playersBarHtml(st) {
+    const players = st.players || [];
+    const online = players.filter(function (p) { return p.online !== false; });
+    const cur = st.phase === "playing" && st.pace !== "simul" ? currentTurnPlayer(st) : null;
+    const myId = window.ForgeMP.getMyId();
+    const hostSvg = '<svg class="pb-host" viewBox="0 0 24 24" aria-label="Hôte" role="img"><path d="M3 18h18l-2-10-4.5 4L12 5l-2.5 7L5 8z" fill="#d97706" stroke="#92400e" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+    const chips = players.map(function (p) {
+      const sc = p.score || 0;
+      return '<span class="pb-chip' + (cur && cur.id === p.id ? " pb-turn" : "") + (p.id === myId ? " pb-me" : "") + '" data-player="' + esc(p.name) + '">' +
+        '<span class="pb-dot' + (p.online === false ? " pb-off" : "") + '"></span>' +
+        (p.id === st.hostId ? hostSvg : "") +
+        '<span class="pb-name">' + esc(p.name) + "</span>" +
+        (p.id === myId ? '<span class="pb-me-tag">Moi</span>' : "") +
+        '<span class="pb-score">' + sc + " mot" + (sc > 1 ? "s" : "") + "</span>" +
+        "</span>";
     }).join("");
+    return '<div class="players-bar" id="playersBar"><div class="pb-title">Joueurs connectés (' + online.length + ') : ' + esc(online.map(function (p) { return p.name; }).join(", ")) + '</div><div class="pb-list">' + chips + "</div></div>";
+  }
+
+  function renderMPMenu() {
+    if (mpArrival && mpJoinCode.length === 4) { renderArrival(); return; }
+    const levels = window.FORGE_LEVELS || [];
 
     const lvlChips = '<button type="button" class="choice-chip' + (mpLevelId === "mix" ? " active" : "") + '" data-mplvl="mix">Mélange</button>' +
       levels.map(function (l) {
@@ -9107,9 +9332,7 @@ window.ForgeMP = (function () {
       "</div>" +
       "</div>" +
       '<div class="mp-card" style="margin-bottom:18px">' +
-      '<label style="font-weight:900">1. Ton prénom de forgeron</label>' +
-      '<div class="chip-row">' + nameChips + "</div>" +
-      '<input type="text" class="text-input" id="mpNameInput" maxlength="16" value="' + esc(mpName) + '" placeholder="Ou écris un autre prénom">' +
+      nameFieldHtml(QUICK_NAMES, "1. Ton prénom de forgeron") +
       "</div>" +
       '<div class="mp-grid">' +
       '<div class="mp-card">' +
@@ -9132,18 +9355,14 @@ window.ForgeMP = (function () {
       "</div>";
 
     if (mpJoinCode.length === 4) { var jc = document.getElementById("joinCard"); if (jc && jc.scrollIntoView) jc.scrollIntoView({ block: "start" }); }
-    const nameInput = document.getElementById("mpNameInput");
-    nameInput.addEventListener("input", function () {
-      mpName = nameInput.value.trim() || "Lucas";
-    });
-
-    appRoot.querySelectorAll("[data-mpname]").forEach(function (b) {
-      b.addEventListener("click", function () {
-        window.ForgeAudio.tap();
-        mpName = b.getAttribute("data-mpname");
-        renderMPMenu();
-      });
-    });
+    const nameInput = wireNameField();
+    function needName() {
+      mpName = nameInput.value.trim();
+      if (mpName) { saveMpName(mpName); return false; }
+      showToast("Écris d'abord ton prénom.");
+      nameInput.focus();
+      return true;
+    }
 
     appRoot.querySelectorAll("[data-mpmode]").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -9175,20 +9394,24 @@ window.ForgeMP = (function () {
     });
 
     document.getElementById("btnCreateRoom").addEventListener("click", function () {
+      if (needName()) return;
       window.ForgeAudio.wheelSpin();
-      mpName = nameInput.value.trim() || mpName || "Lucas";
       mpScreen = "room";
+      window.__forgeLastSig = null;
       mpRoomState = null;
+      mpCoopTargetIdx = null;
       window.ForgeMP.createRoom({ name: mpName, mode: mpMode, levelId: mpLevelId, pace: "turn" });
       renderMPRoom();
     });
 
     document.getElementById("btnJoinRoom").addEventListener("click", function () {
       if (mpJoinCode.length < 4) return;
+      if (needName()) return;
       window.ForgeAudio.wheelSpin();
-      mpName = nameInput.value.trim() || mpName || "Invite";
       mpScreen = "room";
+      window.__forgeLastSig = null;
       mpRoomState = null;
+      mpCoopTargetIdx = null;
       window.ForgeMP.joinRoom({ name: mpName, code: mpJoinCode });
       renderMPRoom();
     });
@@ -9264,11 +9487,9 @@ window.ForgeMP = (function () {
 
     if (st.phase === "lobby") {
       const shareUrl = window.location.origin + window.location.pathname + "?room=" + st.roomCode;
-      const playersHtml = st.players.map(function (p) {
-        return '<span class="player-badge">' + esc(p.name) + (p.id === st.hostId ? " (Hôte)" : "") + "</span>";
-      }).join("");
 
       appRoot.innerHTML =
+        playersBarHtml(st) +
         '<div class="mp-card" style="max-width:680px;margin:0 auto">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
         '<span class="status-pill ' + esc(mpStatus.kind) + '">' + esc(mpStatus.text) + "</span>" +
@@ -9285,14 +9506,25 @@ window.ForgeMP = (function () {
         '<div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center">' +
         '<button type="button" class="btn btn-outline" id="btnCopyLink">Copier le lien (?room=' + esc(st.roomCode) + ")</button>" +
         "</div>" +
-        '<div style="font-weight:800">Joueurs dans la forge (' + st.players.length + "/4) :</div>" +
-        '<div class="players-list">' + playersHtml + "</div>" +
+        '<div class="rename-row"><input type="text" class="text-input" id="renameInput" maxlength="16" autocomplete="off" value="' + esc(window.ForgeMP.getMyName()) + '" placeholder="Ton prénom" aria-label="Changer mon prénom"><button type="button" class="btn btn-outline" id="btnRename">Changer mon prénom</button></div>' +
         (isHost
           ? '<button type="button" class="btn btn-primary" id="btnStartMP">Lancer la partie</button>'
           : '<div class="feedback-box feedback-warn" style="margin-top:0">En attente que l\'hôte lance la partie...</div>') +
         "</div>";
 
       renderQR(document.getElementById("qrBox"), shareUrl);
+      const rIn = document.getElementById("renameInput");
+      rIn.addEventListener("blur", function () { if (window.__forgeRenderPending) { window.__forgeRenderPending = false; setTimeout(renderMP, 50); } });
+      document.getElementById("btnRename").addEventListener("click", function () {
+        const n = rIn.value.trim();
+        if (!n) { rIn.focus(); return; }
+        window.ForgeAudio.tap();
+        mpName = n;
+        saveMpName(n);
+        window.ForgeMP.rename(n);
+        rIn.blur();
+        showToast("Prénom changé : " + n);
+      });
       if (isHost) {
         appRoot.querySelectorAll("[data-pace]").forEach(function (b) {
           b.addEventListener("click", function () {
@@ -9394,6 +9626,7 @@ window.ForgeMP = (function () {
 
     appRoot.innerHTML =
       turnBannerHtml(st) +
+      playersBarHtml(st) +
       '<div class="phase-stage">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">' +
       '<div><strong>Coopératif : La Grande Roue</strong> · Salon ' + esc(st.roomCode) + " · Famille " + esc(fam.rootLabel) + "</div>" +
@@ -9420,10 +9653,10 @@ window.ForgeMP = (function () {
         const stObj = mpTray.find(function (x) { return x.id === sid; });
         if (!stObj) return;
         mpAnvilSlots = mpAnvilSlots.map(function (s) { return s && s.id === sid ? null : s; });
-        let idx = target.parts.findIndex(function (p, i) { return !mpAnvilSlots[i] && p.type === stObj.type; });
-        if (idx < 0) idx = mpAnvilSlots.findIndex(function (s) { return !s; });
+        const idx = smartSlot(target.parts, mpAnvilSlots, stObj);
         if (idx >= 0) {
           mpAnvilSlots[idx] = stObj;
+          mpAnvilSlots = autoOrderSlots(target.parts, mpAnvilSlots);
           window.ForgeAudio.stonePlace();
           mpFeedback = null;
           renderMPCoop(st);
@@ -9449,15 +9682,17 @@ window.ForgeMP = (function () {
     });
 
     document.getElementById("btnMPStrike").addEventListener("click", function () {
+      mpAnvilSlots = autoOrderSlots(target.parts, mpAnvilSlots);
       if (mpAnvilSlots.some(function (s) { return !s; })) {
         window.ForgeAudio.wrong();
         mpFeedback = { ok: false, html: "Complète tous les emplacements de l'enclume." };
         renderMPCoop(st);
         return;
       }
+      mpAnvilSlots = autoOrderSlots(target.parts, mpAnvilSlots);
       const built = mpAnvilSlots.map(function (s) { return s.text; }).join("");
       const targetLbl = wordLabel(target);
-      if (built.toLowerCase() === targetLbl.toLowerCase()) {
+      if (builtMatches(mpAnvilSlots, target)) {
         window.__forgeCombo = (window.__forgeCombo || 0) + 1;
         window.ForgeAudio.anvilForge(window.__forgeCombo);
         window.ForgeMP.submitCoopForge(mpCoopTargetIdx, targetLbl);
@@ -9553,6 +9788,7 @@ window.ForgeMP = (function () {
 
     appRoot.innerHTML =
       turnBannerHtml(st) +
+      playersBarHtml(st) +
       '<div class="phase-stage" style="display:flex;flex-direction:column;gap:14px">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">' +
       '<strong>Duel : Maîtres de la Forge (Salon ' + esc(st.roomCode) + ")</strong>" +
@@ -9577,10 +9813,10 @@ window.ForgeMP = (function () {
           const stObj = mpTray.find(function (x) { return x.id === sid; });
           if (!stObj) return;
           mpAnvilSlots = mpAnvilSlots.map(function (s) { return s && s.id === sid ? null : s; });
-          let idx = target.parts.findIndex(function (p, i) { return !mpAnvilSlots[i] && p.type === stObj.type; });
-          if (idx < 0) idx = mpAnvilSlots.findIndex(function (s) { return !s; });
+          const idx = smartSlot(target.parts, mpAnvilSlots, stObj);
           if (idx >= 0) {
             mpAnvilSlots[idx] = stObj;
+            mpAnvilSlots = autoOrderSlots(target.parts, mpAnvilSlots);
             window.ForgeAudio.stonePlace();
             renderMPDuel(st);
           }
@@ -9596,13 +9832,15 @@ window.ForgeMP = (function () {
         });
       });
       document.getElementById("btnDuelStrike").addEventListener("click", function () {
+        mpAnvilSlots = autoOrderSlots(target.parts, mpAnvilSlots);
         if (mpAnvilSlots.some(function (s) { return !s; })) {
           mpFeedback = { html: "Place toutes les pierres sur l'enclume." };
           renderMPDuel(st);
           return;
         }
+        mpAnvilSlots = autoOrderSlots(target.parts, mpAnvilSlots);
         const built = mpAnvilSlots.map(function (s) { return s.text; }).join("");
-        const ok = built.toLowerCase() === wordLabel(target).toLowerCase();
+        const ok = builtMatches(mpAnvilSlots, target);
         window.ForgeAudio.anvilForge(1);
         window.ForgeMP.submitDuelAnswer(duel.roundIdx, ok, built);
       });
@@ -9650,7 +9888,7 @@ window.ForgeMP = (function () {
   /* ==================== RENDU GLOBAL & DEMARRAGE ==================== */
   function render() {
     updateChrome();
-    if (view !== "mp" || mpScreen !== "room") { var pp = document.getElementById("playerPill"); if (pp) pp.textContent = "Lucas"; }
+    if (view !== "mp" || mpScreen !== "room") { var pp = document.getElementById("playerPill"); if (pp) pp.textContent = view === "mp" ? (mpName || "Ton prénom ?") : "Lucas"; }
     window.scrollTo(0, 0);
     if (view === "home") renderHome();
     else if (view === "family") renderFamily();
@@ -9664,12 +9902,14 @@ window.ForgeMP = (function () {
       const room = params.get("room");
       if (room) {
         mpJoinCode = room.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+        mpArrival = mpJoinCode.length === 4;
         view = "mp";
         mpScreen = "menu";
       }
     } catch (e) {}
   })();
 
+  window.__forgeTest = { smartSlot: smartSlot, autoOrderSlots: autoOrderSlots, builtMatches: builtMatches, buildTrayForWord: buildTrayForWord };
   render();
 })();
 
